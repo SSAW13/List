@@ -1,0 +1,78 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux
+            executable: list-viewer
+          - os: windows-2022
+            platform: windows
+            executable: list-viewer.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+        shell: bash
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libreoffice-writer libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - run: python scripts/package.py
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - name: Test Word conversion
+        if: runner.os == 'Linux'
+        run: cargo test --locked -- --ignored
+      - run: cargo build --release --locked
+      - name: Create archive
+        shell: bash
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          BINARY: ${{ matrix.executable }}
+        run: python scripts/package.py --binary "target/release/$BINARY" --tag "$TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: list-viewer-${{ matrix.platform }}-x64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify and publish both archives
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check *.sha256
+          gh release create "$TAG" --verify-tag --title "Лист $TAG" --generate-notes *.tar.gz *.zip *.sha256
