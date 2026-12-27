@@ -17,18 +17,13 @@ jobs:
         include:
           - os: ubuntu-22.04
             platform: linux
-            executable: list-viewer
           - os: windows-2022
             platform: windows
-            executable: list-viewer.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
         shell: bash
@@ -37,19 +32,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libreoffice-writer libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-      - run: python scripts/package.py
-      - run: cargo fmt --check
-      - run: cargo test --locked
+      - run: cargo fmt --all --check
+      - run: cargo xtask prepare
+      - run: cargo test --workspace --locked
       - name: Test Word conversion
         if: runner.os == 'Linux'
         run: cargo test --locked -- --ignored
-      - run: cargo build --release --locked
-      - name: Create archive
+      - name: Build and package release
         shell: bash
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-          BINARY: ${{ matrix.executable }}
-        run: python scripts/package.py --binary "target/release/$BINARY" --tag "$TAG"
+        run: |
+          if [[ -n "$TAG" ]]; then
+            cargo xtask package --tag "$TAG"
+          else
+            cargo xtask package
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: list-viewer-${{ matrix.platform }}-x64

@@ -12,7 +12,7 @@
 - **Linux x86_64** — распакуйте TAR.GZ и выполните `./list-viewer`. Нужны графическая сессия X11 или Wayland, OpenGL и системный диалог выбора файлов через XDG Desktop Portal.
 - **DOC и DOCX** — установите LibreOffice Writer. На Windows приложение ищет LibreOffice в Program Files, на Linux использует команду `soffice`. Файлы Word конвертируются во временный PDF.
 
-Для готового приложения Rust и Python не требуются. Путь к файлу можно передать первым аргументом.
+Готовое приложение запускается без установки Rust. Путь к файлу можно передать первым аргументом.
 
 ## Чтение и пометки
 
@@ -44,21 +44,32 @@ Ctrl+S сохраняет PDF-копию в исходных цветах со �
 
 ## Сборка из исходников
 
-Нужны Rust stable с Cargo и Python 3.11+ с pip для подготовки библиотеки PDFium.
-Скрипт сборки проверяет SHA-256 дистрибутива и извлекает только нативную библиотеку и лицензии.
-В Linux быстрый запуск доступен через `./run.sh`.
+Установите Rust stable с Cargo и системный компоновщик. В Windows используйте
+Rust MSVC x64 и Visual Studio Build Tools с компонентами C++. В Linux для быстрого
+запуска выполните `./run.sh`.
+
+Для сборки и упаковки на Linux x64 и Windows x64 достаточно одной команды в корне проекта.
 
 ```sh
-python3 scripts/package.py
-cargo test --locked
-cargo build --release --locked
-python3 scripts/package.py --binary target/release/list-viewer
+cargo xtask package
 ```
 
-В Windows используйте `python` и укажите `target/release/list-viewer.exe`.
-Готовый архив находится в `dist`. Для запуска из исходников без упаковки после
-подготовки PDFium используйте `cargo run --locked`. Тесты Word запускаются отдельно
-командой `cargo test --locked -- --ignored` при установленном LibreOffice.
+Утилита скачивает нативный архив PDFium из GitHub Releases проекта
+`bblanchon/pdfium-binaries`, проверяет SHA-256 и сохраняет архив в `runtime/cache`.
+При повторной сборке проверенный кеш используется без повторной загрузки.
+В каталоге `dist` появятся архив с приложением, PDFium и лицензиями, а также файл SHA-256.
+
+Для разработки и запуска тестов используйте следующие команды.
+
+```sh
+cargo xtask prepare
+cargo test --workspace --locked
+cargo run --locked
+```
+
+Тесты Word запускаются отдельно командой `cargo test --locked -- --ignored`
+при установленном LibreOffice. Для упаковки уже собранного исполняемого файла
+доступны параметры `--platform linux|windows` и `--binary ПУТЬ` команды `cargo xtask package`.
 
 ## Релиз на GitHub
 

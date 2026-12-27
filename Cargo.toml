@@ -1,6 +1,6 @@
 [package]
 name = "list-viewer"
-version = "1.0.0"
+version.workspace = true
 edition = "2024"
 
 [dependencies]
@@ -19,3 +19,11 @@ libloading = "0.8"
 
 [profile.dev]
 debug = 0
+
+[workspace]
+members = ["xtask"]
+default-members = ["."]
+resolver = "3"
+
+[workspace.package]
+version = "1.0.0"
