@@ -1,11 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod dialog;
 mod document;
 mod render;
 mod text;
+use dialog::{Dialog, Next, Request};
 use document::{File, Mark};
 use eframe::egui::*;
 use render::{Engine, Page};
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
+use rfd::MessageDialog;
 use std::path::PathBuf;
 
 const GREEN: Color32 = Color32::from_rgb(90, 222, 184);
@@ -46,9 +48,7 @@ fn main() -> eframe::Result {
             ctx.set_style(style);
             let engine = Engine::new().inspect_err(|e| error(&format!("{e:#}")))?;
             let mut app = Viewer::new(engine);
-            if let Some(path) = std::env::args_os().nth(1) {
-                app.open(ctx, path.into())
-            }
+            app.startup_path = std::env::args_os().nth(1).map(PathBuf::from);
             Ok(Box::new(app))
         }),
     )
@@ -123,6 +123,9 @@ struct View {
 }
 type Change = (usize, Vec<Mark>);
 struct Viewer {
+    dialog: Dialog,
+    startup_path: Option<PathBuf>,
+    closing: bool,
     engine: Engine,
     file: Option<File>,
     view: Option<View>,
@@ -144,6 +147,9 @@ impl Viewer {
     fn new(engine: Engine) -> Self {
         Self {
             engine,
+            dialog: Dialog::default(),
+            startup_path: None,
+            closing: false,
             file: None,
             view: None,
             page: 0,
@@ -162,9 +168,6 @@ impl Viewer {
         }
     }
     fn open(&mut self, ctx: &Context, path: PathBuf) {
-        if !self.confirm() {
-            return;
-        }
         let result = File::open(path).and_then(|f| {
             Ok((
                 self.engine
@@ -211,68 +214,40 @@ impl Viewer {
             Err(e) => error(&e.to_string()),
         }
     }
-    fn choose(&mut self, ctx: &Context) {
-        if let Some(p) = FileDialog::new()
-            .add_filter(
-                "Документы",
-                &["md", "markdown", "pdf", "doc", "docx", "txt"],
-            )
-            .pick_file()
-        {
-            self.open(ctx, p)
-        }
+    fn dirty(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.marks != f.saved)
     }
-    fn save(&mut self) -> bool {
-        let Some(f) = &mut self.file else {
-            return false;
+
+    fn request(&mut self, ctx: &Context, request: Request) {
+        let dirty = self.dirty();
+        let name = self.file.as_ref().map(|f| {
+            format!(
+                "{} — пометки.pdf",
+                f.path.file_stem().unwrap_or_default().to_string_lossy()
+            )
+        });
+        self.dialog
+            .start(ctx, move || dialog::ask(request, dirty, name));
+    }
+
+    fn poll_dialog(&mut self, ctx: &Context) {
+        let Some(decision) = self.dialog.poll() else {
+            return;
         };
-        let name = format!(
-            "{} — пометки.pdf",
-            f.path.file_stem().unwrap_or_default().to_string_lossy()
-        );
-        let Some(mut p) = FileDialog::new()
-            .set_file_name(name)
-            .add_filter("PDF", &["pdf"])
-            .save_file()
-        else {
-            return false;
-        };
-        if !p
-            .extension()
-            .unwrap_or_default()
-            .eq_ignore_ascii_case("pdf")
-        {
-            p.as_mut_os_string().push(".pdf");
-            if p.exists()
-                && MessageDialog::new()
-                    .set_title("Заменить файл?")
-                    .set_description(p.to_string_lossy())
-                    .set_buttons(MessageButtons::YesNo)
-                    .show()
-                    != MessageDialogResult::Yes
-            {
-                return false;
+        if let Some(path) = decision.save_as {
+            let Some(file) = &mut self.file else { return };
+            if let Err(e) = file.save(&path) {
+                error(&format!("Не удалось сохранить PDF. {e:#}"));
+                return;
             }
         }
-        if let Err(e) = f.save(&p) {
-            error(&format!("Не удалось сохранить PDF. {e:#}"));
-            return false;
-        }
-        true
-    }
-    fn confirm(&mut self) -> bool {
-        if !self.file.as_ref().is_some_and(|f| f.marks != f.saved) {
-            return true;
-        }
-        match MessageDialog::new()
-            .set_title("Несохранённые пометки")
-            .set_description("Сохранить изменения в PDF?")
-            .set_buttons(MessageButtons::YesNoCancel)
-            .show()
-        {
-            MessageDialogResult::Yes => self.save(),
-            MessageDialogResult::No => true,
-            _ => false,
+        match decision.next {
+            Next::Stay => {}
+            Next::Open(path) => self.open(ctx, path),
+            Next::Close => {
+                self.closing = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         }
     }
     fn commit(&mut self, mark: Option<Mark>, remove: Option<usize>) {
@@ -570,7 +545,7 @@ impl Viewer {
             );
             ui.add_space(19.);
             if primary(ui, "  Выбрать файл  ") {
-                self.choose(ui.ctx())
+                self.request(ui.ctx(), Request::Choose)
             }
             ui.add_space(8.);
             ui.label(RichText::new("или нажмите Ctrl + O").size(13.).color(MUTED));
@@ -599,10 +574,10 @@ impl Viewer {
         let key = |k| ctx.input(|i| i.key_pressed(k));
         if ctx.input(|i| i.modifiers.command) {
             if key(Key::O) {
-                self.choose(ctx)
+                self.request(ctx, Request::Choose)
             }
             if key(Key::S) {
-                self.save();
+                self.request(ctx, Request::Save);
             }
             if key(Key::Z) {
                 self.history(ctx, ctx.input(|i| i.modifiers.shift))
@@ -640,16 +615,26 @@ impl Viewer {
         }
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
         {
-            self.open(ctx, path)
+            self.request(ctx, Request::Open(path))
         }
     }
 }
 impl eframe::App for Viewer {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.confirm() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose)
+        // Wait for the first frame so egui knows the actual GPU texture limit.
+        if let Some(path) = self.startup_path.take() {
+            self.open(ctx, path);
         }
-        if self.note.is_none() {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.closing
+            && (self.dialog.active() || self.dirty())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.request(ctx, Request::Close);
+        }
+        if self.dialog.active() {
+            self.poll_dialog(ctx);
+        } else if self.note.is_none() {
             self.shortcuts(ctx)
         }
         let bar = Frame::new()
@@ -661,11 +646,11 @@ impl eframe::App for Viewer {
                 ui.label(RichText::new("Лист").size(23.).color(GREEN).strong());
                 ui.add_space(14.);
                 if ui.button("Открыть").on_hover_text("Ctrl+O").clicked() {
-                    self.choose(ctx)
+                    self.request(ctx, Request::Choose)
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.file.is_some() && primary(ui, "Сохранить PDF") {
-                        self.save();
+                        self.request(ctx, Request::Save);
                     }
                     if let Some(f) = &self.file {
                         let label = format!(
@@ -677,7 +662,7 @@ impl eframe::App for Viewer {
                         ui.add(Label::new(RichText::new(label).color(MUTED)).truncate())
                             .on_hover_text(f.path.display().to_string());
                     } else {
-                        ui.label(RichText::new("1.0.0").color(MUTED));
+                        ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(MUTED));
                     }
                 });
             });
@@ -773,6 +758,11 @@ impl eframe::App for Viewer {
                 }
             });
         self.note_dialog(ctx);
+        if self.dialog.active() {
+            Modal::new(Id::new("native-dialog")).show(ctx, |ui| {
+                ui.label("Ожидание выбора в диалоговом окне…");
+            });
+        }
     }
 }
 
